@@ -255,7 +255,7 @@ server {
     location ^~ /.well-known/acme-challenge/ {
         root ${ACME_ROOT};
         default_type text/plain;
-        try_files $uri =404;
+        try_files \$uri =404;
     }
 
     location / {
@@ -335,7 +335,6 @@ step "Issuing Let's Encrypt certificate for ${DOMAIN}"
 # Stage 1: HTTP-only config so nginx can serve the ACME challenge.
 mkdir -p "$ACME_ROOT/.well-known/acme-challenge"
 chmod -R u=rwX,go=rX "$ACME_ROOT"
-chmod 755 /var/www
 chmod 755 "$ACME_ROOT"
 chmod 755 "$ACME_ROOT/.well-known"
 chmod 755 "$ACME_ROOT/.well-known/acme-challenge"
