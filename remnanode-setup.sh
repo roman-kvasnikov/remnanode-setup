@@ -252,8 +252,10 @@ server {
     server_name ${DOMAIN};
     server_tokens off;
 
-    location /.well-known/acme-challenge/ {
+    location ^~ /.well-known/acme-challenge/ {
         root ${ACME_ROOT};
+        default_type text/plain;
+        try_files $uri =404;
     }
 
     location / {
@@ -296,12 +298,47 @@ server {
 EOF
 }
 
+# ── Certificate reload hook ───────────────────────────────
+
+RELOAD_HOOK="/usr/local/sbin/remnanode-cert-reload"
+
+cat > "$RELOAD_HOOK" << 'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+echo "[ACME] Reloading services after certificate installation"
+
+# Validate and reload nginx.
+nginx -t
+systemctl reload nginx
+
+echo "[ACME] Nginx reloaded"
+
+# Restart Remnanode if the container already exists.
+# During initial installation it may not exist yet.
+if docker inspect remnanode >/dev/null 2>&1; then
+    docker restart remnanode >/dev/null
+    echo "[ACME] Remnanode restarted"
+else
+    echo "[ACME] Remnanode container not found, skipping restart"
+fi
+EOF
+
+chmod 750 "$RELOAD_HOOK"
+chown root:root "$RELOAD_HOOK"
+
+ok "Certificate reload hook installed"
+
 # ── Step 5: Certificate ───────────────────────────────────
 step "Issuing Let's Encrypt certificate for ${DOMAIN}"
 
 # Stage 1: HTTP-only config so nginx can serve the ACME challenge.
 mkdir -p "$ACME_ROOT/.well-known/acme-challenge"
 chmod -R u=rwX,go=rX "$ACME_ROOT"
+chmod 755 /var/www
+chmod 755 "$ACME_ROOT"
+chmod 755 "$ACME_ROOT/.well-known"
+chmod 755 "$ACME_ROOT/.well-known/acme-challenge"
 render_nginx_conf no
 ln -sf "$NGINX_CONF" "$NGINX_LINK"
 rm -f /etc/nginx/sites-enabled/default
@@ -319,15 +356,21 @@ else
     ok "acme.sh already installed"
 fi
 
-# Renewals run from cron and must also write challenge files readable by nginx.
-if crontab -l 2>/dev/null | grep -q 'acme.sh --cron'; then
-    { crontab -l 2>/dev/null || true; } \
-        | sed '/acme.sh --cron/{/umask 022;/!s|"/root/.acme.sh"/acme.sh --cron|umask 022; &|}' \
-        | crontab -
-    ok "acme.sh cron job runs with umask 022"
-else
-    warn "acme.sh cron job not found — automatic renewal is not scheduled"
-fi
+# Ensure automatic renewal cron job exists.
+CRON_TMP="$(mktemp)"
+
+{
+    crontab -l 2>/dev/null || true
+} | grep -v 'acme.sh --cron' > "$CRON_TMP" || true
+
+cat >> "$CRON_TMP" << 'EOF'
+6 2,8,14,20 * * * umask 022; "/root/.acme.sh"/acme.sh --cron --home "/root/.acme.sh" >> /var/log/acme.sh-cron.log 2>&1
+EOF
+
+crontab "$CRON_TMP"
+rm -f "$CRON_TMP"
+
+ok "Automatic certificate renewal scheduled (4 times daily)"
 
 # Re-issue if the existing cert was obtained in another mode (e.g. standalone),
 # otherwise renewals would try to bind port 80 that nginx now owns.
@@ -351,7 +394,7 @@ mkdir -p "$CERT_DIR"
 "$ACME" --install-cert -d "$DOMAIN" --ecc \
     --fullchain-file "$CERT_DIR/fullchain.pem" \
     --key-file "$CERT_DIR/key.pem" \
-    --reloadcmd "systemctl reload nginx; docker restart remnanode >/dev/null 2>&1 || true"
+    --reloadcmd "$RELOAD_HOOK"
 chmod 644 "$CERT_DIR/fullchain.pem"
 chmod 600 "$CERT_DIR/key.pem"
 ok "Certificate installed to ${CERT_DIR}"
