@@ -381,12 +381,12 @@ fi
 
 acme_rc=0
 "$ACME" --issue --server letsencrypt -d "$DOMAIN" -w "$ACME_ROOT" \
-    --keylength ec-256 "${acme_force[@]}" || acme_rc=$?
+    --keylength ec-384 "${acme_force[@]}" || acme_rc=$?
 
 case "$acme_rc" in
     0) ok "Certificate issued" ;;
     2) ok "Certificate is still valid, renewal not due" ;;
-    *) die "Certificate issuance failed — check that the A record of ${DOMAIN} points to this server and port 80 is reachable" ;;
+    *) die "Certificate issuance failed (acme.sh exit code: ${acme_rc}). See /root/.acme.sh/acme.sh.log" ;;
 esac
 
 mkdir -p "$CERT_DIR"
